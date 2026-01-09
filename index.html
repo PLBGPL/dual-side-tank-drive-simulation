@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dual-Side Tank Drive Simulation</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #020617; color: #f8fafc; overflow: hidden; }
+        canvas { touch-action: none; border-radius: 1.5rem; }
+        .control-card { background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(8px); border: 1px solid rgba(51, 65, 85, 0.4); }
+        input[type=range] { -webkit-appearance: none; background: #334155; height: 6px; border-radius: 999px; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 18px; width: 18px; border-radius: 50%; background: #3b82f6; cursor: pointer; border: 2px solid white; }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-6xl flex flex-col gap-4">
+        <div class="text-center mb-2">
+            <h1 class="text-2xl font-black text-white uppercase tracking-widest">Tank Chassis <span class="text-blue-500">Dual-Drive</span></h1>
+            <p class="text-slate-500 text-xs">จำลองระบบขับเคลื่อนตีนตะขาบ (ย้ายชุดเกียร์ไปตำแหน่งล้อขับด้านหน้า)</p>
+        </div>
+
+        <!-- Main Display -->
+        <div class="relative bg-slate-900 rounded-[2rem] border border-slate-800 shadow-2xl overflow-hidden">
+            <canvas id="tankCanvas" class="w-full h-[540px]"></canvas>
+            
+            <!-- Controls Overlay - Left -->
+            <div class="absolute top-1/2 -translate-y-1/2 left-6 w-48 space-y-4">
+                <div class="control-card p-4 rounded-2xl shadow-lg">
+                    <h2 class="text-[10px] font-bold text-red-500 uppercase mb-2">Left Side Control</h2>
+                    <input type="range" id="leftSpeed" min="-200" max="200" value="100" class="w-full">
+                    <div class="flex justify-between mt-2 font-mono text-[10px]">
+                        <span id="leftSpeedVal">1.0x Speed</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Controls Overlay - Right -->
+            <div class="absolute top-1/2 -translate-y-1/2 right-6 w-48 space-y-4">
+                <div class="control-card p-4 rounded-2xl shadow-lg">
+                    <h2 class="text-[10px] font-bold text-blue-500 uppercase mb-2">Right Side Control</h2>
+                    <input type="range" id="rightSpeed" min="-200" max="200" value="100" class="w-full">
+                    <div class="flex justify-between mt-2 font-mono text-[10px]">
+                        <span id="rightSpeedVal">1.0x Speed</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Dashboard Center -->
+            <div class="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-3">
+                <button id="syncBtn" class="px-6 py-2 bg-slate-800 hover:bg-slate-700 rounded-full text-[10px] font-bold border border-slate-700 transition-all uppercase tracking-tighter">Sync Both Tracks</button>
+                <button id="resetBtn" class="px-6 py-2 bg-red-900/30 hover:bg-red-900/50 text-red-400 rounded-full text-[10px] font-bold border border-red-900/30 transition-all uppercase tracking-tighter">Emergency Stop</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        class Gear {
+            constructor(radius, teeth, color, isInternal = false) {
+                this.radius = radius;
+                this.teeth = teeth;
+                this.color = color;
+                this.isInternal = isInternal;
+                this.angle = 0;
+                this.toothHeight = 8;
+            }
+
+            draw(ctx, x, y) {
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate(this.angle);
+                const step = (Math.PI * 2) / this.teeth;
+                const rOut = this.radius + (this.isInternal ? -this.toothHeight/2 : this.toothHeight/2);
+                const rIn = this.radius - (this.isInternal ? -this.toothHeight/2 : this.toothHeight/2);
+
+                if (this.isInternal) {
+                    ctx.beginPath();
+                    ctx.fillStyle = '#2d0606';
+                    ctx.arc(0, 0, this.radius + 18, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.fillStyle = '#0f172a';
+                    for (let i = 0; i <= this.teeth; i++) {
+                        const a = i * step;
+                        ctx.lineTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+                        ctx.lineTo(Math.cos(a + step*0.5) * rOut, Math.sin(a + step*0.5) * rOut);
+                    }
+                    ctx.arc(0, 0, this.radius + 18, 0, Math.PI * 2, true);
+                    ctx.fill();
+                    ctx.strokeStyle = '#b91c1c';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                } else {
+                    ctx.beginPath();
+                    ctx.fillStyle = this.color;
+                    for (let i = 0; i <= this.teeth; i++) {
+                        const a = i * step;
+                        ctx.lineTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+                        ctx.lineTo(Math.cos(a + step*0.5) * rOut, Math.sin(a + step*0.5) * rOut);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+        }
+
+        class TrackUnit {
+            constructor(x, y, scale) {
+                this.x = x;
+                this.y = y;
+                this.scale = scale;
+                
+                this.zSun = 24; this.zPlanet = 12; this.zRing = 48;
+                this.sun = new Gear(this.zSun * scale, this.zSun, '#3b82f6');
+                this.planet = new Gear(this.zPlanet * scale, this.zPlanet, '#22c55e');
+                this.ring = new Gear(this.zRing * scale, this.zRing, '#ef4444', true);
+                
+                this.orbitRadius = (this.zSun + this.zPlanet) * scale;
+                this.inputSpeed = 0.05;
+                this.carrierAngle = 0;
+                this.trackOffset = 0;
+            }
+
+            update() {
+                const carrierVelocity = (this.inputSpeed * this.zSun) / (this.zSun + this.zRing);
+                this.carrierAngle += carrierVelocity;
+                this.sun.angle += this.inputSpeed;
+                this.trackOffset += carrierVelocity * this.orbitRadius;
+            }
+
+            draw(ctx) {
+                const h = 380; const w = 110; 
+                const r = w / 2;
+                const tx = this.x - w/2;
+                const ty = this.y - h/2;
+
+                // 1. Draw Track Base (Main Structure)
+                ctx.beginPath();
+                ctx.strokeStyle = '#1e293b';
+                ctx.lineWidth = 26;
+                ctx.lineCap = 'round';
+                ctx.roundRect(tx, ty, w, h, r);
+                ctx.stroke();
+
+                // 2. ล้อประคอง (Road Wheels) - วาดเป็นวงกลมเล็กๆ ด้านล่าง
+                ctx.fillStyle = '#0f172a';
+                ctx.strokeStyle = '#334155';
+                for(let i=0; i<3; i++) {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y + 20 + i*50, 15, 0, Math.PI*2);
+                    ctx.fill();
+                    ctx.stroke();
+                }
+
+                // 3. ย้ายตำแหน่งล้อขับ (Drive Sprocket) ไปที่ตำแหน่งบน (ด้านหน้า)
+                const driveY = this.y - h/2 + r; // ✅ ตำแหน่งที่ถูกต้อง (ล้อบน)
+                
+                this.ring.draw(ctx, this.x, driveY);
+                for (let i = 0; i < 3; i++) {
+                    const angle = this.carrierAngle + (i * Math.PI * 2) / 3;
+                    const px = this.x + Math.cos(angle) * this.orbitRadius;
+                    const py = driveY + Math.sin(angle) * this.orbitRadius;
+                    this.planet.angle = angle + (this.carrierAngle * (this.zRing / this.zPlanet));
+                    this.planet.draw(ctx, px, py);
+                }
+                this.sun.draw(ctx, this.x, driveY);
+
+                // 4. ล้อตามด้านหลัง (Rear Idler)
+                const idlerY = this.y + h/2 - r;
+                ctx.beginPath();
+                ctx.fillStyle = '#0f172a';
+                ctx.arc(this.x, idlerY, r - 15, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#334155';
+                ctx.stroke();
+
+                // 5. Draw Track Links
+                this.drawLinks(ctx, tx, ty, w, h, r);
+            }
+
+            drawLinks(ctx, x, y, w, h, r) {
+                const linkCount = 22;
+                const straight = h - 2*r;
+                const arc = Math.PI * r;
+                const total = 2*straight + 2*arc;
+                
+                for (let i = 0; i < linkCount; i++) {
+                    const progress = ((i / linkCount) + (this.trackOffset / total)) % 1;
+                    const p = this.getTrackPoint(progress, x, y, w, h, r, total, straight, arc);
+                    
+                    ctx.save();
+                    ctx.translate(p.x, p.y);
+                    ctx.rotate(p.angle);
+                    ctx.fillStyle = '#475569';
+                    ctx.fillRect(-22, -4, 44, 8); // ข้อต่อ
+                    ctx.fillStyle = '#1e293b';
+                    ctx.fillRect(-18, -1, 36, 2);
+                    ctx.restore();
+                }
+            }
+
+            getTrackPoint(t, x, y, w, h, r, total, straight, arc) {
+                let d = t * total;
+                // ด้านขวา
+                if (d < straight) return { x: x + w, y: y + r + d, angle: Math.PI / 2 };
+                d -= straight;
+                // โค้งล่าง
+                if (d < arc) {
+                    const a = d / r;
+                    return { x: x + r + Math.cos(a) * r, y: y + h - r + Math.sin(a) * r, angle: a + Math.PI };
+                }
+                d -= arc;
+                // ด้านซ้าย
+                if (d < straight) return { x: x, y: y + h - r - d, angle: -Math.PI / 2 };
+                d -= arc;
+                // โค้งบน
+                const a = d / r + Math.PI;
+                return { x: x + r + Math.cos(a) * r, y: y + r + Math.sin(a) * r, angle: a + Math.PI };
+            }
+        }
+
+        class TankSimulation {
+            constructor() {
+                this.canvas = document.getElementById('tankCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.init();
+                this.animate();
+            }
+
+            init() {
+                this.canvas.width = this.canvas.clientWidth * window.devicePixelRatio;
+                this.canvas.height = this.canvas.clientHeight * window.devicePixelRatio;
+                this.ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+                
+                const w = this.canvas.clientWidth;
+                const h = this.canvas.clientHeight;
+                
+                this.left = new TrackUnit(w * 0.35, h * 0.5, 1.6);
+                this.right = new TrackUnit(w * 0.65, h * 0.5, 1.6);
+            }
+
+            animate() {
+                const w = this.canvas.clientWidth;
+                const h = this.canvas.clientHeight;
+                this.ctx.clearRect(0, 0, w, h);
+
+                // วาดตัวถังรถ (Chassis)
+                this.ctx.fillStyle = '#0f172a';
+                this.ctx.beginPath();
+                this.ctx.roundRect(w*0.4, h*0.2, w*0.2, h*0.6, 20);
+                this.ctx.fill();
+                this.ctx.strokeStyle = '#1e293b';
+                this.ctx.lineWidth = 2;
+                this.ctx.stroke();
+
+                this.left.update();
+                this.left.draw(this.ctx);
+                this.right.update();
+                this.right.draw(this.ctx);
+                
+                requestAnimationFrame(() => this.animate());
+            }
+        }
+
+        window.onload = () => {
+            const sim = new TankSimulation();
+            const ls = document.getElementById('leftSpeed');
+            const rs = document.getElementById('rightSpeed');
+            const lv = document.getElementById('leftSpeedVal');
+            const rv = document.getElementById('rightSpeedVal');
+
+            ls.oninput = (e) => {
+                const v = e.target.value / 100;
+                sim.left.inputSpeed = 0.06 * v;
+                lv.innerText = v.toFixed(1) + 'x Speed';
+            };
+            rs.oninput = (e) => {
+                const v = e.target.value / 100;
+                sim.right.inputSpeed = 0.06 * v;
+                rv.innerText = v.toFixed(1) + 'x Speed';
+            };
+            document.getElementById('syncBtn').onclick = () => {
+                rs.value = ls.value;
+                sim.right.inputSpeed = sim.left.inputSpeed;
+                rv.innerText = lv.innerText;
+            };
+            document.getElementById('resetBtn').onclick = () => {
+                ls.value = 0; rs.value = 0;
+                sim.left.inputSpeed = 0; sim.right.inputSpeed = 0;
+                lv.innerText = '0.0x Speed'; rv.innerText = '0.0x Speed';
+            };
+            window.addEventListener('resize', () => sim.init());
+        };
+    </script>
+</body>
+</html>
